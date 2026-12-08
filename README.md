@@ -320,6 +320,8 @@ In the GitHub [Releases](https://github.com/Lesserkuma/FlashGBX/releases) sectio
 > [!NOTE]
 > These builds require the 64-bit version of Windows 11 or Windows 10.<br>*(Users of Windows 8 and Windows 7 can install the very old [Python 3.8](https://www.python.org/downloads/release/python-3810/) and run `pip install FlashGBX[qt5]` + `python -m FlashGBX`.)*
 
+Please view the [Code signing policy](https://github.com/Lesserkuma/FlashGBX/blob/master/CODE_SIGNING.md) for information on digitally signed Windows binaries.
+
 ### **Linux**
 - x86-64/arm64 (.AppImage file): A portable standalone package. Just add execute permissions via `chmod +x /path/to/FlashGBX-*_Linux-*.AppImage`.
 

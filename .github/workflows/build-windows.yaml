@@ -9,6 +9,10 @@ on:
         description: 'Version number'
         required: true
         type: string
+      test_signing:
+        description: 'Sign the Windows packages with the SignPath test certificate'
+        type: boolean
+        default: false
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event.release.tag_name || inputs.version }}
@@ -20,11 +24,13 @@ env:
 jobs:
   build:
     runs-on: windows-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
     permissions:
+      actions: read
       contents: write
     env:
       VERSION: ${{ github.event.release.tag_name || inputs.version }}
+      SIGNPATH_POLICY: ${{ inputs.test_signing && 'test-signing' || (github.event_name == 'release' && vars.SIGNPATH_RELEASE_SIGNING == 'true' && 'release-signing') || '' }}
 
     steps:
       - name: Checkout repository
@@ -192,10 +198,48 @@ jobs:
         run: |
           $env:PATH = "$env:BUILD_ROOT\tdm-gcc\bin;" + $env:PATH
           Copy-Item -Path ".github\build\Windows\Launcher\*" -Destination . -Force
+          if ($env:SIGNPATH_POLICY) {
+            $version = [version]($env:VERSION -replace '^v', '')
+            $parts = $version.Major, $version.Minor, [Math]::Max($version.Build, 0), [Math]::Max($version.Revision, 0) | ForEach-Object { [uint16]$_ }
+            $productVersion = $parts -join '.'
+            "SIGNING_VERSION=$productVersion" >> $env:GITHUB_ENV
+            $resourcePath = (Resolve-Path FlashGBX_Launcher.rc).Path
+            $encoding = [Text.Encoding]::Latin1
+            $resource = [IO.File]::ReadAllText($resourcePath, $encoding)
+            $resource = $resource -replace 'PRODUCTVERSION [\d,]+', "PRODUCTVERSION $($parts -join ',')"
+            $resource = $resource -replace 'VALUE "ProductVersion", "[\d.]+"', ('VALUE "ProductVersion", "' + $productVersion + '"')
+            [IO.File]::WriteAllText($resourcePath, $resource, $encoding)
+          }
           mingw32-make.exe -f Makefile all
+
+      - name: Upload launcher for SignPath
+        if: env.SIGNPATH_POLICY != ''
+        id: unsigned-launcher
+        uses: actions/upload-artifact@v4
+        with:
+          name: unsigned-windows-launcher
+          path: launcher.exe
+          if-no-files-found: error
+
+      - name: Sign launcher
+        if: env.SIGNPATH_POLICY != ''
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: FlashGBX
+          signing-policy-slug: ${{ env.SIGNPATH_POLICY }}
+          artifact-configuration-slug: windows-launcher
+          github-artifact-id: ${{ steps.unsigned-launcher.outputs.artifact-id }}
+          output-artifact-directory: ${{ runner.temp }}/signed-launcher
+          parameters: |
+            version: ${{ toJSON(env.SIGNING_VERSION) }}
 
       - name: Prepare Output
         run: |
+          if ($env:SIGNPATH_POLICY) {
+            Move-Item "$env:RUNNER_TEMP\signed-launcher\launcher.exe" "launcher.exe" -Force
+          }
           Move-Item "launcher.exe" "output\FlashGBX.exe"
           Copy-Item LICENSE output\
           Copy-Item CHANGES.md output\
@@ -239,9 +283,42 @@ jobs:
           if ((Get-FileHash $installerPath -Algorithm SHA256).Hash -ne $download.sha256) { throw 'Inno Setup SHA-256 mismatch' }
           Start-Process -FilePath $installerPath -ArgumentList "/SILENT" -WindowStyle Hidden -Wait
 
-      - name: Create Setup archive
+      - name: Compile Setup EXE
         run: |
           & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" "setup.iss"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ($env:SIGNPATH_POLICY) {
+            & "$env:BUILD_ROOT\embedded-python\python.exe" ".github\build\Windows\SignPath\normalize-setup-version.py" "setup\Setup_FlashGBX.exe" $env:SIGNING_VERSION
+          }
+
+      - name: Upload Setup for SignPath
+        if: env.SIGNPATH_POLICY != ''
+        id: unsigned-setup
+        uses: actions/upload-artifact@v4
+        with:
+          name: unsigned-windows-setup
+          path: setup/Setup_FlashGBX.exe
+          if-no-files-found: error
+
+      - name: Sign Setup
+        if: env.SIGNPATH_POLICY != ''
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: FlashGBX
+          signing-policy-slug: ${{ env.SIGNPATH_POLICY }}
+          artifact-configuration-slug: windows-setup
+          github-artifact-id: ${{ steps.unsigned-setup.outputs.artifact-id }}
+          output-artifact-directory: ${{ runner.temp }}/signed-setup
+          parameters: |
+            version: ${{ toJSON(env.SIGNING_VERSION) }}
+
+      - name: Create Setup archive
+        run: |
+          if ($env:SIGNPATH_POLICY) {
+            Move-Item "$env:RUNNER_TEMP\signed-setup\Setup_FlashGBX.exe" "setup\Setup_FlashGBX.exe" -Force
+          }
           Move-Item "setup\Setup_FlashGBX.exe" "setup\FlashGBX-${env:VERSION}_Windows-x64_Setup.exe"
           & "C:\Program Files\7-Zip\7z.exe" a -tzip -mx=3 "FlashGBX-${env:VERSION}_Windows-x64_Setup.zip" ".\setup\*"
           & "C:\Program Files\7-Zip\7z.exe" t "FlashGBX-${env:VERSION}_Windows-x64_Setup.zip"

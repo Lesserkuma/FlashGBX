@@ -9,6 +9,7 @@
 #define MyFilesDir "<FILES_DIR>"
 #define MyCH341Dir "<CH341_DIR>"
 #define MyOutputDir "<OUTPUT_DIR>"
+#define SigningVersion GetEnv("SIGNING_VERSION")
 
 [Setup]
 ; NOTE: The value of AppId uniquely identifies this application. Do not use the same AppId value in installers for other applications.
@@ -16,6 +17,9 @@
 AppId={{060FD4CF-E72F-497D-812E-EB5599D59A0A}
 AppName={#MyAppName}
 AppVersion={#MyAppVersion}
+#if SigningVersion != ""
+VersionInfoProductVersion={#SigningVersion}
+#endif
 AppVerName={#MyAppName} v{#MyAppVersion}
 AppPublisher={#MyAppPublisher}
 AppPublisherURL={#MyAppURL}

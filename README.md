@@ -50,6 +50,7 @@ for Windows, Linux, macOS (→ [Download](#downloads))
   - Unlicensed Sachen Mapper
   - Unlicensed Datel Orbit V2 Mapper
   - Unlicensed MBCX Mapper
+  - Unlicensed Gowin Mapper
 
 - Game Boy Advance
   - All cartridges without memory mapping

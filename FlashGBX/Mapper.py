@@ -117,7 +117,8 @@ class DMG_Mapper:
 		0x203: "Unlicensed Xploder GB Mapper",
 		0x204: "Unlicensed Sachen Mapper",
 		0x205: "Unlicensed Datel Orbit V2 Mapper",
-		0x206: "Unlicensed MBCX Mapper"
+		0x206: "Unlicensed MBCX Mapper",
+		0x207: "Unlicensed Gowin Mapper"
 	}
 
 	# Mapper type to IDs mapping (class names as strings to avoid forward reference issues)
@@ -144,6 +145,7 @@ class DMG_Mapper:
 		"Unlicensed Sachen Mapper": ([0x204], "DMG_Unlicensed_Sachen"),
 		"Unlicensed Datel Orbit V2 Mapper": ([0x205], "DMG_Unlicensed_DatelOrbitV2"),
 		"Unlicensed MBCX Mapper": ([0x206], "DMG_Unlicensed_MBCX"),
+		"Unlicensed Gowin Mapper": ([0x207], "DMG_Unlicensed_Gowin"),
 	}
 
 	SGB_MAP = {
@@ -1747,6 +1749,37 @@ class DMG_Unlicensed_MBCX(DMG_MBC3):
 
 	def GetMaxROMSize(self):
 		return 32*1024*1024
+
+class DMG_Unlicensed_Gowin(DMG_Mapper):
+	# Magic Lamp, Binary Monsters II, Binary Monsters III (School Fighter), Lei Nu Ji Shen (Final Robot)
+	# - 0x2000-0x3FFF: ROM bank for 0x4000-0x7FFF; bank 0 can only be read at 0x0000 (writing 0 selects bank 1)
+	# - 0x4000-0x5FFF: bit 3 enables a copy protection chip at 0x6080/0xA080, bit 6 forces A18 low
+	# - 0x6000-0x7FFF: writes alternate between a base and a mask register (32 KiB units), which the games use
+	#   to jump from their intro half to their game half. The header claims MBC1 or no mapper at all, but the
+	#   mode select write of MBC1 (0x6000) would land in these registers and move the banks around.
+	# With both registers at 0 (power-on state), the whole ROM can be read through 0x2000 alone.
+	def GetName(self):
+		return "Gowin"
+
+	def EnableMapper(self):
+		dprint(self.GetName(), "|EnableMapper()")
+		commands = [
+			[ 0x4000, 0x00 ],
+			[ 0x6000, 0x00 ], # twice, so that both base and mask
+			[ 0x6000, 0x00 ], # are 0 no matter whose turn it is
+		]
+		self.CartWrite(commands)
+		return True
+
+	def SelectBankROM(self, index):
+		dprint(self.GetName(), "|", index)
+		self.CartWrite([[ 0x2100, index & 0xFF ]])
+		self.CURRENT_ROM_BANK = index
+		start_address = 0 if index == 0 else 0x4000
+		return (start_address, self.ROM_BANK_SIZE)
+
+	def GetMaxROMSize(self):
+		return 512*1024
 
 
 class AGB_GPIO:

@@ -448,6 +448,22 @@ class RomFileDMG:
 			if data["game_title"] == "PHOTO":
 				data["ram_size_raw"] = 0x204
 
+			# Unlicensed Gowin Mapper
+			title = bytes(buffer[0x134:0x142])
+			if title in (b"GOWINMAGICLAMP", b"SCHOOL FIGHTER", b"GOWIN BINAMON2") or (title == b"FINAL ROBOT \x00\x00" and data["header_checksum"] == 0xB1):
+				data["mapper_raw"] = 0x207
+				data["ram_size_raw"] = 0x00
+				# Binary Monsters II (256 KiB) says 32 KiB; Final Robot says 256 KiB but switches to a second half
+				data["rom_size_raw"] = 0x03 if title == b"GOWIN BINAMON2" else 0x04
+				# None of the games have a valid global checksum in their header, so use the actual one of known good dumps
+				data["rom_checksum"] = {
+					"b2e69056614b8c1334b9ea1a108c635a1c5eaba9": 0x2873, # Magic Lamp (Chinese)
+					"b116e464be5fcc775930d4885a23d927c7313b61": 0x005E, # Magic Lamp (USA)
+					"7fb614f48966f211b3d7b3438ad4de2ff9cf273b": 0x7D0B, # Binary Monsters III / School Fighter
+					"68677012f9c889c466500be19608687d1dcb509d": 0x09D4, # Binary Monsters III / School Fighter (other build)
+					"b16044a57dcd1d6ab1c5a4c8ce86e92b734fe11e": 0xE600, # Binary Monsters II
+				}.get(hashlib.sha1(buffer[0x0:0x150]).hexdigest(), data["rom_checksum"])
+
 		from .Mapper import DMG_Mapper
 		if data["mapper_raw"] in DMG_Mapper().GetAllMapperIds():
 			data["mapper"] = DMG_Mapper().GetMapperName(data["mapper_raw"])

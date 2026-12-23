@@ -309,7 +309,7 @@ class LK_Device(ABC):
 			return False
 
 	def IsSupportedMbc(self, mbc):
-		return mbc in ( 0x00, 0x01, 0x02, 0x03, 0x05, 0x06, 0x08, 0x09, 0x0B, 0x0D, 0x0F, 0x10, 0x11, 0x12, 0x13, 0x19, 0x1A, 0x1B, 0x1C, 0x1D, 0x1E, 0x20, 0x22, 0xFC, 0xFD, 0xFE, 0xFF, 0x101, 0x103, 0x104, 0x105, 0x110, 0x201, 0x202, 0x203, 0x204, 0x205, 0x206 )
+		return mbc in ( 0x00, 0x01, 0x02, 0x03, 0x05, 0x06, 0x08, 0x09, 0x0B, 0x0D, 0x0F, 0x10, 0x11, 0x12, 0x13, 0x19, 0x1A, 0x1B, 0x1C, 0x1D, 0x1E, 0x20, 0x22, 0xFC, 0xFD, 0xFE, 0xFF, 0x101, 0x103, 0x104, 0x105, 0x110, 0x201, 0x202, 0x203, 0x204, 0x205, 0x206, 0x207 )
 
 	def IsUnregistered(self):
 		if "unregistered" in self.FW:
@@ -1173,6 +1173,7 @@ class LK_Device(ABC):
 			return False
 
 		header = self.ReadROMHeader()
+		if self.MODE == "DMG": header = self.ReadROMHeader_Gowin(header)
 		if CanReadSintax(self) and b"YJencrypted" in header[0xA0:0xAC]:
 			header = bytearray(Sintax(self).ReadData(0, 0x180)[0])
 
@@ -1815,6 +1816,91 @@ class LK_Device(ABC):
 		if len(buffer) > 0 and previous_size != max_length:
 			self._set_fw_variable("TRANSFER_SIZE", max_length)
 		return buffer
+
+	# How these cartridges have to be read (measured with a GBFlash v1.3 on two cartridges):
+	# - Logo swap: for some seconds after power-on, the cartridge holds A7 high, so that the console shows the Gowin logo from
+	#   0x184 instead of the Nintendo logo at 0x104. Everything else is read wrong as well for as long as that lasts, and it can
+	#   come back for a few milliseconds until it has settled.
+	# - With the A15 read methods, the first bank switch after reading from 0x6000-0x7FFF gets lost. The RD method works.
+	# - The first bytes after each pause in reading are unreliable, and the firmware pauses every 128 bytes. So read no more than
+	#   128 bytes at a time and don't use the first 16.
+	GOWIN_NINTENDO_LOGO_SHA1 = "0745fdef34132d1b3d488cfbdf0379a39fd54b4c"
+	GOWIN_LOGO = bytes.fromhex("37ccce2037cc8c66cccc6666777733331995888800000000cc73e2eacc7366c8cdf666ec7777333353318888") # at 0x188
+	GOWIN_TITLES = (b"GOWINMAGICLAMP", b"SCHOOL FIGHTER", b"GOWIN BINAMON2", b"FINAL ROBOT \x00\x00")
+	GOWIN_BURST = 0x80
+	GOWIN_LEAD = 0x10
+
+	def ReadBurst_Gowin(self, address, length): # up to 0x70 bytes
+		lead = self.GOWIN_LEAD if address >= self.GOWIN_LEAD else 0
+		data = self.ReadROM(address - lead, length + lead, max_length=self.GOWIN_BURST)
+		if len(data) != length + lead: return None
+		if lead == 0: # start of the ROM, nothing in front that could be thrown away, so read it again
+			again = self.ReadROM(address, length, max_length=self.GOWIN_BURST)
+			if len(again) != length: return None
+			return again
+		return data[lead:]
+
+	def IsLogoSwapped_Gowin(self):
+		logo = self.ReadBurst_Gowin(0x104, 0x30)
+		return logo is None or hashlib.sha1(logo).hexdigest() != self.GOWIN_NINTENDO_LOGO_SHA1
+
+	def WaitForLogo_Gowin(self, seconds=10):
+		timeout = time.monotonic() + seconds
+		while self.IsLogoSwapped_Gowin(): # keeps reading, because the automatic power off would start it all over again
+			if time.monotonic() > timeout or (self.CANCEL and self.INFO["action"] == self.ACTIONS["ROM_READ"]): return False
+		return True
+
+	def ReadROM_Gowin(self, address, length):
+		no_prog_update = self.NO_PROG_UPDATE
+		self.NO_PROG_UPDATE = True # the bytes that are read more than once must not count
+		buffer = bytearray()
+		try:
+			while len(buffer) < length:
+				block_len = min(0x400, length - len(buffer))
+				votes = []
+				self.WaitForLogo_Gowin()
+				swapped = 0
+				while True:
+					if self.CANCEL and self.INFO["action"] == self.ACTIONS["ROM_READ"]: return bytearray() # handled by the caller
+					# Single bytes can be wrong at random, so read everything until two attempts agree, with the bursts at other positions
+					block = bytearray(self.ReadBurst_Gowin(address + len(buffer), 0x38) or b"") if len(votes) & 1 else bytearray()
+					while len(block) < block_len:
+						data = self.ReadBurst_Gowin(address + len(buffer) + len(block), min(self.GOWIN_BURST - self.GOWIN_LEAD, block_len - len(block)))
+						if data is None: return bytearray()
+						block += data
+					if swapped < 20 and self.IsLogoSwapped_Gowin() and self.WaitForLogo_Gowin(): # it was swapped, so forget about this one
+						swapped += 1
+						continue
+					votes.append(bytes(block))
+					block = max(votes, key=votes.count)
+					if votes.count(block) >= 2:
+						# A7 being high makes both halves of a 256 byte page the same, so have a closer look whenever they are
+						suspicious = any(len(set(block[i:i+16])) > 1 and block[i:i+16] == block[i+0x80:i+0x90] for page in range(0, block_len - 0xFF, 0x100) for i in range(page, page + 0x80, 16))
+						if not suspicious or votes.count(block) >= 4: break
+						time.sleep(0.02)
+					if len(votes) >= 20:
+						dprint("Gowin: Unstable data at 0x{:X}".format(address + len(buffer)))
+						break
+				buffer += block
+				if self.INFO["action"] == self.ACTIONS["ROM_READ"] and not no_prog_update:
+					self.SetProgress({"action":"READ", "bytes_added":len(block)})
+		finally:
+			self.NO_PROG_UPDATE = no_prog_update
+		return buffer
+
+	def ReadROMHeader_Gowin(self, header):
+		if self.MODE != "DMG" or len(header) < 0x180: return header
+		swapped = sum(a != b for a, b in zip(header[0x108:0x134], self.GOWIN_LOGO)) < 8
+		if not swapped and bytes(header[0x134:0x142]) not in self.GOWIN_TITLES: return header
+		dprint("Gowin cartridge found, logo swapped:", swapped)
+		read_method = self.DMG_READ_METHOD
+		self.SetDMGReadMethod(0)
+		try:
+			if not self.WaitForLogo_Gowin(): return header
+			data = self.ReadROM_Gowin(0, 0x180)
+			return data if len(data) == 0x180 else header
+		finally:
+			self.SetDMGReadMethod(read_method)
 
 	def ReadROM_3DMemory(self, address, length, max_length=64):
 		max_length = min(max_length, self.MAX_BUFFER_READ, 0x1000)
@@ -2951,6 +3037,7 @@ class LK_Device(ABC):
 	#################################################################
 
 	def _BackupROM(self, args):
+		previous_dmg_read_method = self.DMG_READ_METHOD
 		previous_auto_poweroff_time = self.THREAD_AUTO_POWEROFF_TIME
 		self._thread_worker_auto_poweroff_start()
 		sintax = None
@@ -2983,6 +3070,7 @@ class LK_Device(ABC):
 				if sintax is not None: sintax.Restore()
 			finally:
 				self.SINTAX = None
+				if self.DEVICE is not None and self.DMG_READ_METHOD != previous_dmg_read_method: self.SetDMGReadMethod(previous_dmg_read_method)
 				self._thread_worker_auto_poweroff_finish()
 				self.THREAD_AUTO_POWEROFF_TIME = previous_auto_poweroff_time
 
@@ -3063,6 +3151,7 @@ class LK_Device(ABC):
 				start_bank = int(args["rom_size"] / 0x4000)
 				_mbc.SetStartBank(start_bank)
 			else:
+				if _mbc.GetName() == "Gowin": self.SetDMGReadMethod(0) # bank switches get lost with the others
 				_mbc.EnableMapper()
 
 			rom_size = args["rom_size"]
@@ -3270,6 +3359,8 @@ class LK_Device(ABC):
 					temp = self.ReadROM_3DMemory(address=pos, length=read_len, max_length=max_length)
 				elif flashcart and cart_type["command_set"] == "GBAMP":
 					temp = self.ReadROM_GBAMP(address=pos, length=read_len, max_length=max_length)
+				elif self.MODE == "DMG" and _mbc.GetName() == "Gowin" and "verify_write" not in args:
+					temp = self.ReadROM_Gowin(address=pos, length=read_len)
 				else:
 					if self.FW["fw_ver"] >= 10 and "verify_write" in args:
 						if self.MODE == "AGB": self.SetAGBReadMethod(0)
